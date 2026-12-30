@@ -172,7 +172,7 @@ def test_executive_template_section_only_with_toggle():
         humanize=humanize_text,
     )
     for flag in (False, True):
-        html = env.from_string(EXECUTIVE_TEMPLATE).render(
-            **build_executive_summary(bundle, include_exec_brief=flag)
-        )
-        assert ("Top 5 control gaps" in html) is flag
+        data = build_executive_summary(bundle, include_exec_brief=flag)
+        html = env.from_string(EXECUTIVE_TEMPLATE).render(**data)
+        n = len(data.get("top_gaps") or [])
+        assert ((f"Top {n} control gaps" in html) is flag)

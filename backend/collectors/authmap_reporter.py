@@ -455,7 +455,7 @@ AWS service-linked roles and AWS-managed policies are excluded from human MFA an
 
 {% if top_gaps %}
 <div class="pb"></div>
-<h2>Top 5 control gaps</h2>
+<h2>Top {{ top_gaps|length }} control gaps</h2>
 {% for gap in top_gaps %}
 <div class="gap-card">
   <div class="t">{{ gap.gap }}</div>
