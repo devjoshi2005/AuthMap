@@ -3,3 +3,4 @@ git-notes.md
 backend/.env
 backend/venv
 frontend/.env.local
+__pycache__/
