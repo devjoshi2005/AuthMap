@@ -348,7 +348,7 @@ graph LR
     D -->|CAN_ASSUME| E[AdminRole<br/>Role]
     E -->|ATTACHED_TO| F[AdminPolicy<br/>Policy]
     F -->|ALLOWS| G[s3:DeleteBucket<br/>ec2:TerminateInstances]
-    
+
     style A fill:#ff9999
     style E fill:#ff6666
     style G fill:#ff3333
@@ -358,10 +358,10 @@ graph LR
 
 ```cypher
 MATCH path = (start:User)-[:MEMBER_OF|ATTACHED_TO|CAN_ASSUME|TRUSTS*1..5]->(end:Role)
-WHERE start.scan_id = $scan_id 
+WHERE start.scan_id = $scan_id
   AND end.scan_id = $scan_id
   AND (end.is_admin = true OR end.name CONTAINS 'Admin')
-RETURN 
+RETURN
   start.name AS source,
   end.name AS target,
   length(path) AS hops,
@@ -389,12 +389,12 @@ def calculate_topological_score(path):
     target_sensitivity = get_role_sensitivity(path.end_node)  # Admin = 1.0, ReadOnly = 0.2
     trust_breadth = 1.0 if path.has_wildcard_trust else 0.5
     permission_scope = 1.0 if path.has_wildcard_permission else 0.3
-    
-    score = (0.4 * (1.0 / path_length) + 
-             0.3 * target_sensitivity + 
-             0.2 * trust_breadth + 
+
+    score = (0.4 * (1.0 / path_length) +
+             0.3 * target_sensitivity +
+             0.2 * trust_breadth +
              0.1 * permission_scope)
-    
+
     return min(100, score * 100)
 ```
 
@@ -455,7 +455,7 @@ The final risk score combines SGTC and LOF via a weighted sum, then applies sigm
 ```python
 import numpy as np
 
-def hybrid_risk_score(sgtc_score: float, lof_score: float, 
+def hybrid_risk_score(sgtc_score: float, lof_score: float,
                       w_sgtc: float = 0.6, w_lof: float = 0.4) -> float:
     """
     SGTC: 0-100 (deterministic graph topology)
@@ -463,13 +463,13 @@ def hybrid_risk_score(sgtc_score: float, lof_score: float,
     """
     # Normalize LOF to 0-100 scale
     lof_normalized = min(lof_score / 3.0, 1.0) * 100
-    
+
     # Weighted fusion
     fused = (w_sgtc * sgtc_score) + (w_lof * lof_normalized)
-    
+
     # Sigmoid compression to 0-100 with steep transition at 50
     risk = 100 / (1 + np.exp(-0.1 * (fused - 50)))
-    
+
     return round(risk, 2)
 ```
 
@@ -551,8 +551,8 @@ flowchart TD
 **System Prompt:**
 
 ```
-You are a senior cloud security architect. Your task is to provide precise, 
-actionable remediation instructions for IAM security findings. 
+You are a senior cloud security architect. Your task is to provide precise,
+actionable remediation instructions for IAM security findings.
 
 Rules:
 1. Provide step-by-step instructions suitable for a DevOps engineer
@@ -561,7 +561,7 @@ Rules:
 4. Include console navigation steps for non-technical stakeholders
 5. Prioritize least-privilege principles
 6. Never suggest disabling security features — only proper configuration
-7. If a finding requires human judgment (e.g., "is this user still needed?"), 
+7. If a finding requires human judgment (e.g., "is this user still needed?"),
    explicitly state the decision criteria
 ```
 
@@ -583,14 +583,13 @@ Provide remediation instructions with Terraform code, AWS CLI commands, and cons
 
 ### 9.3 Sample LLM Output
 
-```markdown
 ## Remediation: Restrict AdminRole Trust Policy
 
 ### Terraform
 ```hcl
 resource "aws_iam_role" "admin_role" {
   name = "AdminRole"
-  
+
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -628,8 +627,8 @@ aws iam update-assume-role-policy \\
 6. Click "Update policy"
 
 ### Decision Required
-- intern@company.com has not logged in for 90 days. 
-- **Action:** Deactivate access keys immediately. If no business justification exists 
+- intern@company.com has not logged in for 90 days.
+- **Action:** Deactivate access keys immediately. If no business justification exists
   within 7 days, delete the user.
 
 
@@ -714,7 +713,7 @@ flowchart TB
     subgraph Frontend["Frontend (Next.js + Clerk)"]
         A[AuthMap-v1.vercel.app]
     end
-    
+
     subgraph Backend["Backend (FastAPI on AWS Lambda)"]
         B[AWS Lambda<br/>Function URL + Mangum]
         C[AWSIAMScanner]
@@ -723,19 +722,19 @@ flowchart TB
         F[Hybrid ML Engine]
         G[Remediation Engine<br/>Groq API]
     end
-    
+
     subgraph Database["Database Layer"]
         H[(Neo4j Aura<br/>Graph DB)]
         I[(Supabase PostgreSQL<br/>Metadata + Reports)]
     end
-    
+
     subgraph External["External APIs"]
         J[AWS APIs]
         K[GCP APIs]
         L[Groq API<br/>llama-3.3-70b-versatile<br/>llama-4-maverick-17b]
         M[Hugging Face API<br/>Qwen2.5-VL-72B-Instruct]
     end
-    
+
     A -->|HTTPS| B
     B --> C
     B --> D
@@ -767,6 +766,16 @@ flowchart TB
 | **ML & Security** | scikit-learn, node2vec, Presidio, RapidOCR | LOF anomaly detection, PII redactor, OCR extraction guardrails |
 | **Storage** | Supabase Storage | JSON reports, exported findings |
 | **Hosting** | Vercel (frontend), AWS Lambda + Function URL (backend) | Serverless, zero idle cost; scans dispatched asynchronously |
+
+### 12.3 Top 5 Control Gaps API
+
+`GET /scan/top-gaps/{scan_id}` is a read-only, Clerk-authenticated endpoint that ranks the top five control gaps from stored `compliance_violations`, `attack_paths`, and `scan_entities`. It reuses `FRAMEWORK_IMPACT` and the framework→owner mapping in `collectors/report_utils.py`, scoring each root-cause group as `severity_weight × max(1, blast_radius) × framework_penalty`. The floor prevents isolated critical admin exposures with no parsed paths from scoring zero.
+
+Each gap returns one executive card: Gap → Blast Radius → Framework/Owner → `Est. exposure (modelled)` in INR (derived from linked attack-path costs, with a fixed framework penalty-tier fallback) → Containment/Kill-Switch (static framework map plus one dynamic target line when a principal/role/key ID is known). Empty scans return an explicit empty state; demo cards are restricted to a badged Demo mode.
+
+The corresponding executive-PDF section is opt-in via a single shared toggle: the `--include-exec-brief` CLI/deploy flag or `?include_exec_brief=true` on `/scan/download/{scan_id}/executive`, both defaulting to off until verified on one real scan.
+
+Backend dependencies are maintained with deliberate compatibility bounds in `backend/requirements.txt` and installed from prebuilt wheels on Python 3.11 (`backend/Dockerfile.lambda`).
 
 ---
 

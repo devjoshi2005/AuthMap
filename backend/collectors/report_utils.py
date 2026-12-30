@@ -56,6 +56,58 @@ FRAMEWORK_IMPACT = {
     "UNSPECIFIED": "Compliance control gap recorded without a framework mapping.",
 }
 
+# Ranking multipliers and containment guidance live beside FRAMEWORK_IMPACT so
+# every framework stays in one place. Fallback INR figures follow the statutory
+# ceilings documented in README.md.
+FRAMEWORK_PENALTY_TIER = {
+    "SOC2": 3.0,
+    "DPDP": 4.0,
+    "GDPR": 3.5,
+    "RBI": 3.5,
+    "SEBI": 3.5,
+    "IRDAI": 3.0,
+    "PCI-DSS": 4.0,
+    "HIPAA": 3.5,
+    "ISO 27001": 3.0,
+    "IT ACT": 2.0,
+    "CERT": 2.0,
+    "UNSPECIFIED": 1.0,
+}
+
+FRAMEWORK_FALLBACK_EXPOSURE_INR = {
+    "SOC2": 4_200_000,
+    "DPDP": 250_000_000,
+    "GDPR": 250_000_000,
+    "RBI": 10_000_000,
+    "SEBI": 250_000_000,
+    "IRDAI": 5_000_000,
+    "PCI-DSS": 42_000_000,
+    "HIPAA": 160_000_000,
+    "ISO 27001": 17_000_000,
+    "IT ACT": 10_000_000,
+    "CERT": 1_000_000,
+    "UNSPECIFIED": 1_000_000,
+}
+
+FRAMEWORK_CONTAINMENT = {
+    "SOC2": "Revoke excessive access and enforce least-privilege review.",
+    "DPDP": "Suspend personal-data access and isolate affected principals.",
+    "GDPR": "Restrict processing access and freeze affected accounts.",
+    "RBI": "Disable privileged access and escalate to the Compliance Officer.",
+    "SEBI": "Suspend market-data access and escalate to the Compliance Officer.",
+    "IRDAI": "Quarantine policyholder-data access and notify the Compliance Officer.",
+    "PCI-DSS": "Revoke cardholder-data access and rotate exposed credentials.",
+    "HIPAA": "Suspend PHI access and initiate breach containment.",
+    "ISO 27001": "Contain the access deviation and log an incident record.",
+    "IT ACT": "Disable unauthorised access and preserve audit evidence.",
+    "CERT": "Isolate affected identities and prepare 6-hour incident reporting.",
+    "UNSPECIFIED": "Isolate the affected identity and verify ownership before remediation.",
+}
+
+SEVERITY_WEIGHT = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 1}
+# Derived from breach_cost_estimator REGULATORY_MAXIMUMS INR usd_conversion (0.012).
+USD_TO_INR = round(1 / 0.012, 2)
+
 _FRAMEWORK_DISPLAY = {
     "PCIDSS": "PCI-DSS",
     "PCI": "PCI-DSS",
@@ -483,3 +535,111 @@ def severity_breakdown(paths: Iterable[Dict[str, Any]]) -> Dict[str, int]:
         severity = str(path.get("risk_severity") or "other").strip().lower()
         counts[severity if severity in counts else "other"] += 1
     return counts
+
+
+def _path_cost_usd(path: Dict[str, Any]) -> float:
+    direct = path.get("estimated_cost_impact")
+    if direct is not None and str(direct).strip():
+        try:
+            return max(float(direct), 0.0)
+        except (TypeError, ValueError):
+            pass
+    breakdown = path.get("cost_breakdown")
+    if isinstance(breakdown, dict):
+        for key in ("total_estimated_breach_cost_usd", "regulatory_max_penalty_usd"):
+            value = breakdown.get(key)
+            if value is not None and str(value).strip():
+                try:
+                    return max(float(value), 0.0)
+                except (TypeError, ValueError):
+                    continue
+    return 0.0
+
+
+def _path_frameworks(path: Dict[str, Any]) -> set:
+    raw = path.get("triggered_compliances") or []
+    if isinstance(raw, str):
+        raw = [part.strip() for part in raw.split(",") if part.strip()]
+    return {normalize_framework(f) for f in raw}
+
+
+def top_control_gaps(
+    violations: Iterable[Dict[str, Any]],
+    paths: Iterable[Dict[str, Any]] = (),
+    entities: Iterable[Dict[str, Any]] = (),
+    frameworks_in_scope: Optional[Iterable[str]] = None,
+    limit: int = 5,
+) -> Dict[str, Any]:
+    """Rank the top root-cause control gaps from stored scan telemetry.
+
+    Pure function (stdlib only) so it can be unit-tested without a database.
+    Reuses build_violation_groups, FRAMEWORK_IMPACT and FRAMEWORK_OWNER.
+    """
+    entity_index: Dict[str, Dict[str, Any]] = {}
+    for entity in entities or ():
+        normalised = normalize_identity(entity)
+        if normalised["arn"]:
+            entity_index[normalised["arn"]] = normalised
+
+    groups = build_violation_groups(
+        violations, entity_index, frameworks_in_scope=frameworks_in_scope
+    )
+    path_list = list(paths or ())
+    node_sets = [set(path_nodes(p)) for p in path_list]
+    fw_sets = [_path_frameworks(p) for p in path_list]
+
+    gaps: List[Dict[str, Any]] = []
+    for group in groups:
+        framework = group["framework"]
+        resource_arns = {r["arn"] for r in group["resources"]}
+        linked = [
+            i for i in range(len(path_list))
+            if (node_sets[i] & resource_arns) or framework in fw_sets[i]
+        ]
+
+        blast_radius = len(resource_arns) + len(linked)
+        severity_weight = SEVERITY_WEIGHT.get(group["severity"], 1)
+        framework_penalty = FRAMEWORK_PENALTY_TIER.get(framework, 1.0)
+        score = severity_weight * max(1, blast_radius) * framework_penalty
+
+        exposure_usd = sum(_path_cost_usd(path_list[i]) for i in linked)
+        if exposure_usd > 0:
+            exposure_inr = round(exposure_usd * USD_TO_INR)
+            exposure_basis = "attack_paths"
+        else:
+            exposure_inr = FRAMEWORK_FALLBACK_EXPOSURE_INR.get(
+                framework, FRAMEWORK_FALLBACK_EXPOSURE_INR["UNSPECIFIED"]
+            )
+            exposure_basis = "framework_tier"
+
+        containment = FRAMEWORK_CONTAINMENT.get(
+            framework, FRAMEWORK_CONTAINMENT["UNSPECIFIED"]
+        )
+        principal = next((arn for arn in sorted(resource_arns) if arn != "Unknown"), None)
+        if principal:
+            containment = f"{containment} Immediate target: {short_name(principal)}."
+
+        gaps.append(
+            {
+                "gap": group["violation_type"],
+                "framework": framework,
+                "owner": FRAMEWORK_OWNER.get(framework, FRAMEWORK_OWNER["UNSPECIFIED"]),
+                "impact": FRAMEWORK_IMPACT.get(framework, FRAMEWORK_IMPACT["UNSPECIFIED"]),
+                "severity": group["severity"],
+                "blast_radius": blast_radius,
+                "score": round(score, 2),
+                "exposure_inr": exposure_inr,
+                "exposure_basis": exposure_basis,
+                "containment": containment,
+            }
+        )
+
+    gaps.sort(
+        key=lambda g: (-g["score"], severity_rank(g["severity"]), g["framework"], g["gap"])
+    )
+    top = gaps[:limit]
+    return {
+        "gaps": top,
+        "empty": not top,
+        "message": None if top else "No control gaps detected for this scan",
+    }

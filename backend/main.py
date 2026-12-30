@@ -7,6 +7,7 @@ import asyncio
 import logging,traceback
 import hashlib
 import re
+from contextlib import asynccontextmanager
 from typing import Optional, List, Dict, Any
 
 from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks, Request
@@ -191,19 +192,21 @@ class ScanRequestVerify(BaseModel):
 
 is_production = os.getenv("ENVIRONMENT", "development").lower() == "production"
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    logger.info("AuthMap backend started (Client-side RAG active).")
+    yield
+
+
 app = FastAPI(
     title="AuthMap API",
     description="IAM security scanner, graph-based attack-path analysis & breach-cost estimation.",
     version="1.0.0",
     docs_url=None if is_production else "/docs",
     redoc_url=None if is_production else "/redoc",
-    openapi_url=None if is_production else "/openapi.json"
+    openapi_url=None if is_production else "/openapi.json",
+    lifespan=lifespan,
 )
-
-@app.on_event("startup")
-async def startup_event():
-    # Application startup - Background tasks disabled as RAG is now client-side
-    logger.info("AuthMap backend started (Client-side RAG active).")
 
 @app.exception_handler(500)
 async def global_exception_handler(request: Request, exc: Exception):
@@ -998,11 +1001,37 @@ async def get_findings_summary(
     }
 
 
+@app.get("/scan/top-gaps/{scan_id}")
+async def get_top_control_gaps(
+    scan_id: str,
+    clerk_id: str = Depends(get_clerk_user_id),
+):
+    """Return the top 5 ranked control gaps for the authenticated user's scan."""
+    from collectors.report_utils import top_control_gaps
+
+    orchestrator = get_orchestrator()
+    verify_scan_ownership(scan_id, clerk_id, orchestrator)
+
+    def _load():
+        supabase = orchestrator.supabase
+        violations = supabase.table("compliance_violations").select("*").eq("scan_id", scan_id).execute().data or []
+        paths = supabase.table("attack_paths").select("*").eq("scan_id", scan_id).execute().data or []
+        entities = supabase.table("scan_entities").select("*").eq("scan_id", scan_id).execute().data or []
+        scan_rows = supabase.table("iam_scans").select("selected_compliances").eq("id", scan_id).execute().data
+        selected = scan_rows[0].get("selected_compliances") or [] if scan_rows else []
+        if isinstance(selected, str):
+            selected = [part.strip() for part in selected.split(",") if part.strip()]
+        return top_control_gaps(violations, paths, entities, selected)
+
+    return await asyncio.to_thread(_load)
+
+
 @app.get("/scan/download/{scan_id}/{file_type}")
 async def download_scan_data(
     scan_id: str,
     file_type: str,
     clerk_id: str = Depends(get_clerk_user_id),
+    include_exec_brief: bool = False,
 ):
     import glob as _glob
 
@@ -1096,7 +1125,12 @@ async def download_scan_data(
 
         is_executive = file_type in ("executive", "enterprise")
         if is_executive:
-            pdf_path = await generate_executive_brief(scan_id, orchestrator)
+            pdf_path = await generate_executive_brief(
+                scan_id,
+                orchestrator,
+                include_exec_brief=include_exec_brief
+                or os.getenv("INCLUDE_EXEC_BRIEF", "").strip().lower() == "true",
+            )
             report_type = "executive_brief"
             download_name = f"authmap_executive_brief_{scan_id}.pdf"
         else:
@@ -1113,7 +1147,6 @@ async def download_scan_data(
         # Insert into scan_reports table
         try:
             report_clerk_id = scan.get("clerk_id", "unknown")
-            import os
             file_size = os.path.getsize(pdf_path) if os.path.exists(pdf_path) else 0
 
             # Create a simple JSON serializable summary

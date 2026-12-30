@@ -304,4 +304,43 @@ Finally, point the frontend at the printed URL:
 NEXT_PUBLIC_BACKEND_URL=https://<url-id>.lambda-url.ap-south-1.on.aws
 ```
 
+### Stable Python dependencies
+
+`backend/requirements.txt` uses deliberate compatibility bounds rather than unbounded upgrades. In particular, `spacy>=3.8.0,<3.8.4` is paired with `numpy==1.26.4`, `scipy<1.13`, `scikit-learn<1.6`, `thinc==8.2.2`, and `pillow<11` in `backend/Dockerfile.lambda` so the container installs from prebuilt wheels without source compilation. Use a Python 3.11 virtual environment when installing backend requirements.
+
+---
+
+## Top 5 Control Gaps
+
+`GET /scan/top-gaps/{scan_id}` is a read-only endpoint that ranks the five most consequential cloud/IAM control gaps from an existing scan. It requires a Clerk JWT (`Authorization: Bearer <token>`) and enforces scan ownership.
+
+The ranking reuses the violation grouping, `FRAMEWORK_IMPACT`, and framework→owner mappings in `backend/collectors/report_utils.py`:
+
+```text
+score = severity_weight × max(1, blast_radius) × framework_penalty
+```
+
+`blast_radius` counts the affected resources plus attack paths linked by resource ARN or triggered framework. The `max(1, …)` floor ensures an isolated critical admin exposure with zero parsed attack paths still ranks above zero.
+
+Each returned gap carries one unified executive card:
+
+| Field | Meaning |
+|-------|---------|
+| `gap` | Root-cause control violation |
+| `blast_radius` | Affected resources + linked attack paths |
+| `framework`, `owner` | Framework and accountability owner from `report_utils.py` |
+| `exposure_inr`, `exposure_basis` | `Est. exposure (modelled)` in INR, from linked `estimated_cost_impact` / `cost_breakdown`, or a fixed framework penalty tier when cost fields are absent |
+| `containment` | Framework-level containment/kill-switch, plus one dynamic target line when a principal/role/key ID is known |
+
+Empty scans return `{"gaps": [], "empty": true, "message": "No control gaps detected for this scan"}`. The Findings page renders this honest empty state; illustrative mock cards appear only behind a clearly badged **Demo mode** toggle and are never mixed with live scan results.
+
+### Optional executive-brief section
+
+Top-gaps sections in the executive PDF are gated behind a single shared toggle, off by default until verified on one real scan:
+
+- CLI/deploy flag: `./deploy.sh --include-exec-brief` (sets `INCLUDE_EXEC_BRIEF=true`)
+- Query param: `GET /scan/download/{scan_id}/executive?include_exec_brief=true`
+
+Both converge on the same `include_exec_brief` boolean in the backend report builder.
+
 ---

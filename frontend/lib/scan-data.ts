@@ -386,6 +386,53 @@ export const findingsSummary = [
   },
 ];
 
+export type TopControlGap = {
+  gap: string;
+  framework: string;
+  owner: string;
+  impact: string;
+  severity: string;
+  blast_radius: number;
+  score: number;
+  exposure_inr: number;
+  exposure_basis: "attack_paths" | "framework_tier";
+  containment: string;
+};
+
+export type TopGapsResponse = {
+  gaps: TopControlGap[];
+  empty: boolean;
+  message: string | null;
+};
+
+// Shown only in explicitly badged Demo mode; never presented as live scan data.
+export const DEMO_TOP_GAPS: TopControlGap[] = [
+  {
+    gap: "CC6.1 Admin privilege escalation via PassRole + Lambda",
+    framework: "SOC2",
+    owner: "Security Engineering",
+    impact: "Trust-services control gap affecting access governance.",
+    severity: "critical",
+    blast_radius: 3,
+    score: 36,
+    exposure_inr: 8_330_000,
+    exposure_basis: "attack_paths",
+    containment: "Revoke excessive access and enforce least-privilege review. Immediate target: carol-automation.",
+  },
+  {
+    gap: "Sec 8(4) Personal-data access without MFA",
+    framework: "DPDP",
+    owner: "Data Protection Officer",
+    impact: "Personal-data safeguard gap under the DPDP Act.",
+    severity: "high",
+    blast_radius: 2,
+    score: 24,
+    exposure_inr: 250_000_000,
+    exposure_basis: "framework_tier",
+    containment: "Suspend personal-data access and isolate affected principals. Immediate target: dev-intern.",
+  },
+];
+
 export const reportSections = [
   {
     title: "Executive summary",

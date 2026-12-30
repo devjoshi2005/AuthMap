@@ -17,6 +17,8 @@
 # Optional overrides:
 #   AWS_REGION, FUNCTION_NAME, ECR_REPOSITORY, IMAGE_TAG, DOCKERFILE,
 #   MEMORY_SIZE, TIMEOUT_SECONDS, EPHEMERAL_STORAGE_MB
+# Optional flags:
+#   --include-exec-brief   append Top 5 Control Gaps to executive PDFs (default: false)
 
 set -euo pipefail
 
@@ -30,6 +32,14 @@ EPHEMERAL_STORAGE_MB="${EPHEMERAL_STORAGE_MB:-1024}"
 LAMBDA_ROLE_ARN="${LAMBDA_ROLE_ARN:-}"
 AWS_ACCOUNT_ID="${AWS_ACCOUNT_ID:-}"
 ENV_FILE="${ENV_FILE:-}"
+INCLUDE_EXEC_BRIEF="${INCLUDE_EXEC_BRIEF:-false}"
+
+for arg in "$@"; do
+  case "$arg" in
+    --include-exec-brief) INCLUDE_EXEC_BRIEF=true ;;
+    *) echo "Unknown argument: $arg" >&2; exit 1 ;;
+  esac
+done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DOCKERFILE="${DOCKERFILE:-${SCRIPT_DIR}/Dockerfile.lambda}"
@@ -63,15 +73,16 @@ ENV_TMP="$(mktemp)"
 trap 'rm -f "$ENV_TMP"' EXIT
 
 echo "Validating environment file and stripping Lambda-reserved keys..."
-python3 - "$ENV_FILE" "$ENV_TMP" <<'PY'
+python3 - "$ENV_FILE" "$ENV_TMP" "$INCLUDE_EXEC_BRIEF" <<'PY'
 import json
 import sys
 
-src, dst = sys.argv[1], sys.argv[2]
+src, dst, include_brief = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(src) as handle:
     payload = json.load(handle)
 
 variables = payload.get("Variables", payload)
+variables["INCLUDE_EXEC_BRIEF"] = "true" if include_brief == "true" else "false"
 reserved = {
     "_HANDLER",
     "_X_AMZN_TRACE_ID",

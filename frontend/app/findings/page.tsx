@@ -5,7 +5,7 @@ import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import { AppShell } from "@/components/app-shell";
 import { ScreenHeader } from "@/components/screen-header";
-import { moduleLabels } from "@/lib/scan-data";
+import { DEMO_TOP_GAPS, moduleLabels, type TopControlGap, type TopGapsResponse } from "@/lib/scan-data";
 
 /* ── Types ─────────────────────────────────────────────── */
 type ScanData = {
@@ -44,58 +44,42 @@ interface FindingsData {
   total_estimated_breach_cost: number;
 }
 
-/* ── Static cards data ─────────────────────────────────── */
-const STATIC_FINDINGS = [
-  {
-    severity: "Critical",
-    label: "Privilege Escalation Path",
-    title: "Admin Access Chain Detected",
-    summary:
-      "A chain of IAM permissions allows lateral movement from a low-privilege user to administrative access through role assumption, policy attachment, or service account impersonation.",
-  },
-  {
-    severity: "High",
-    label: "Cross-Account Exposure",
-    title: "Role Trust Policy Exploitable",
-    summary:
-      "Trust policies enable cross-account role assumption without MFA enforcement, creating a lateral movement vector between AWS accounts or GCP projects.",
-  },
-  {
-    severity: "Medium",
-    label: "Cost-Risk Overlap",
-    title: "Zombie Admin Resources Active",
-    summary:
-      "IAM users or service accounts with admin-level permissions show no recent API activity but remain attached to resources generating ongoing cloud costs.",
-  },
-  {
-    severity: "Low",
-    label: "Compliance Gap",
-    title: "SOC 2 / RBI Control Mismatch",
-    summary:
-      "IAM configurations do not fully satisfy SOC 2 CC6.1 least-privilege requirements or RBI 7.1 access control mandates. Manual review recommended before next audit.",
-  },
-];
-
-function getSeverityColor(severity: string) {
-  switch (severity) {
-    case "Critical":
-      return "border-red-500/40 bg-red-500/10 text-red-400";
-    case "High":
-      return "border-orange-500/40 bg-orange-500/10 text-orange-400";
-    case "Medium":
-      return "border-yellow-500/40 bg-yellow-500/10 text-yellow-400";
-    case "Low":
-      return "border-blue-500/40 bg-blue-500/10 text-blue-400";
-    default:
-      return "border-white/10 bg-white/5 text-white";
-  }
-}
-
 function formatCurrency(n: number): string {
   if (n >= 1_000_000_000) return `$${(n / 1_000_000).toFixed(1)}B`;
   if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `$${(n / 1_000).toFixed(0)}K`;
   return `$${n.toFixed(0)}`;
+}
+
+function formatInr(n: number): string {
+  if (n >= 10_000_000) return `₹${(n / 10_000_000).toFixed(2)} Cr`;
+  if (n >= 100_000) return `₹${(n / 100_000).toFixed(2)} L`;
+  return `₹${n.toLocaleString("en-IN")}`;
+}
+
+function ControlGapCard({ gap }: { gap: TopControlGap }) {
+  return (
+    <article className="rounded-[1.6rem] border border-white/10 bg-white/[0.03] p-5 shadow-[0_18px_50px_rgba(0,0,0,0.24)]">
+      <p className="font-[family:var(--font-plex-mono)] text-[0.62rem] font-medium uppercase tracking-[0.2em] text-red-400">
+        {gap.severity} · Blast radius {gap.blast_radius}
+      </p>
+      <h3 className="mt-2 text-lg font-semibold text-white">{gap.gap}</h3>
+      <p className="mt-1 text-xs text-slate-400">{gap.impact}</p>
+      <div className="mt-4 grid grid-cols-2 gap-3 border-t border-white/10 pt-3 text-xs">
+        <div>
+          <span className="text-slate-500">Framework / Owner</span>
+          <p className="mt-0.5 text-slate-200">{gap.framework} · {gap.owner}</p>
+        </div>
+        <div>
+          <span className="text-slate-500">Est. exposure (modelled)</span>
+          <p className="mt-0.5 text-[var(--accent-gold)]">{formatInr(gap.exposure_inr)}</p>
+        </div>
+      </div>
+      <p className="mt-3 rounded-lg bg-black/30 px-3 py-2 text-xs leading-5 text-slate-300">
+        <span className="font-semibold text-white">Containment / Kill-Switch:</span> {gap.containment}
+      </p>
+    </article>
+  );
 }
 
 /* ── Component ─────────────────────────────────────────── */
@@ -106,6 +90,8 @@ export default function FindingsPage() {
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState("");
   const [findings, setFindings] = useState<FindingsData | null>(null);
+  const [topGaps, setTopGaps] = useState<TopGapsResponse | null>(null);
+  const [demoMode, setDemoMode] = useState(false);
 
   const contentRef = useRef<HTMLDivElement>(null);
 
@@ -142,7 +128,16 @@ export default function FindingsPage() {
               setFindings(await findingsRes.json());
             }
           } catch {
-            // findings data not available, continue with static cards
+            setFindings(null);
+          }
+
+          try {
+            const gapsRes = await fetch(`${backendUrl}/scan/top-gaps/${scanId}`, { headers });
+            if (gapsRes.ok) {
+              setTopGaps(await gapsRes.json());
+            }
+          } catch {
+            setTopGaps(null);
           }
         } else if (res.status === 404) {
           setError("No scan results yet. Run a scan from the overview page first.");
@@ -325,28 +320,46 @@ export default function FindingsPage() {
           </div>
         )}
 
-        {/* Finding Categories — static cards (always rendered) */}
+        {/* Top 5 Control Gaps — one unified executive card per gap */}
         <section>
-          <p className="mb-4 font-[family:var(--font-plex-mono)] text-[0.68rem] font-medium uppercase tracking-[0.24em] text-slate-400">
-            Finding Categories
-          </p>
-          <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
-            {STATIC_FINDINGS.map((item) => (
-              <article
-                key={item.severity}
-                className="rounded-[1.75rem] border border-white/10 bg-white/[0.03] p-6 shadow-[0_18px_50px_rgba(0,0,0,0.24)]"
-              >
-                
-                <p className="mt-4 font-[family:var(--font-plex-mono)] text-[0.65rem] font-medium uppercase tracking-[0.22em] text-slate-400">
-                  {item.label}
-                </p>
-                <h2 className="mt-2 text-lg font-semibold tracking-tight text-white">
-                  {item.title}
-                </h2>
-                <p className="mt-3 text-sm leading-6 text-slate-300">{item.summary}</p>
-              </article>
-            ))}
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="font-[family:var(--font-plex-mono)] text-[0.68rem] font-medium uppercase tracking-[0.24em] text-slate-400">
+                Top 5 Control Gaps
+              </p>
+              <h2 className="mt-2 text-xl font-semibold text-white">Executive control-gap briefing</h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDemoMode((active) => !active)}
+              className="rounded-full border border-white/15 px-4 py-1.5 text-xs font-medium text-slate-300 hover:border-white/30 hover:text-white"
+            >
+              {demoMode ? "Exit demo mode" : "Demo mode"}
+            </button>
           </div>
+
+          {demoMode ? (
+            <div className="space-y-4">
+              <p className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs font-semibold tracking-wider text-amber-300">
+                DEMO — illustrative sample gaps, not from a live scan.
+              </p>
+              <div className="grid gap-4 lg:grid-cols-2">
+                {DEMO_TOP_GAPS.map((gap) => (
+                  <ControlGapCard key={gap.gap} gap={gap} />
+                ))}
+              </div>
+            </div>
+          ) : topGaps && topGaps.gaps.length > 0 ? (
+            <div className="grid gap-4 lg:grid-cols-2">
+              {topGaps.gaps.map((gap) => (
+                <ControlGapCard key={gap.gap} gap={gap} />
+              ))}
+            </div>
+          ) : (
+            <p className="rounded-[1.4rem] border border-white/10 bg-white/[0.03] p-5 text-sm text-slate-400">
+              {topGaps?.message ?? "No control gaps available for this scan. Run a scan to evaluate live findings."}
+            </p>
+          )}
         </section>
 
         {/* Download section — only when a scan exists */}

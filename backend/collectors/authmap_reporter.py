@@ -35,6 +35,7 @@ from collectors.report_utils import (
     path_nodes,
     severity_breakdown,
     short_name,
+    top_control_gaps,
     wrap_long_id,
 )
 
@@ -153,7 +154,9 @@ def load_scan_bundle(scan_id: str, orchestrator: Any = None) -> Dict[str, Any]:
 # Executive briefing
 # ---------------------------------------------------------------------------
 
-def build_executive_summary(bundle: Dict[str, Any]) -> Dict[str, Any]:
+def build_executive_summary(
+    bundle: Dict[str, Any], include_exec_brief: bool = False
+) -> Dict[str, Any]:
     scan = bundle["scan"]
     scan_status = str(bundle.get("scan_status") or "unknown").lower()
     is_complete = scan_status == "completed"
@@ -261,7 +264,7 @@ def build_executive_summary(bundle: Dict[str, Any]) -> Dict[str, Any]:
             }
         )
 
-    return {
+    data: Dict[str, Any] = {
         "scan_id": scan["id"],
         "scan_status": scan_status,
         "is_complete": is_complete,
@@ -294,6 +297,17 @@ def build_executive_summary(bundle: Dict[str, Any]) -> Dict[str, Any]:
         "violation_count": sum(g["count"] for g in groups),
         "group_count": len(groups),
     }
+    if include_exec_brief:
+        gaps = top_control_gaps(
+            bundle["violations"],
+            bundle["paths"],
+            bundle["entities"],
+            bundle.get("frameworks_in_scope"),
+        )["gaps"]
+        for gap in gaps:
+            gap["exposure_inr_display"] = f"{gap['exposure_inr']:,}"
+        data["top_gaps"] = gaps
+    return data
 
 
 EXECUTIVE_TEMPLATE = """<!DOCTYPE html>
@@ -338,6 +352,10 @@ tr.partial td { background: #fffbeb; }
 .risk { border: 1px solid #e2e8f0; border-left: 3px solid #b91c1c; padding: 3mm 4mm; margin-bottom: 3mm; page-break-inside: avoid; }
 .risk .t { font-weight: bold; font-size: 10pt; margin-bottom: 1mm; }
 .note { background: #f8fafc; border: 1px solid #e2e8f0; padding: 3mm; font-size: 7.8pt; color: #475569; margin-top: 4mm; }
+.gap-card { border: 1px solid #e2e8f0; border-left: 3px solid #b91c1c; padding: 2.8mm 4mm; margin-bottom: 2.8mm; page-break-inside: avoid; }
+.gap-card .t { font-weight: bold; font-size: 9.5pt; margin-bottom: 1mm; }
+.gap-meta { font-size: 7.8pt; color: #475569; margin-bottom: 1.2mm; }
+.gap-kill { font-size: 8pt; color: #0f172a; }
 .pb { page-break-before: always; }
 table, th, td { box-sizing: border-box; }
 table { max-width: 100%; }
@@ -435,6 +453,18 @@ AWS service-linked roles and AWS-managed policies are excluded from human MFA an
 <h3>Financial exposure</h3>
 <p>Aggregate estimated exposure across recorded paths is <strong>${{ breach_cost|money }}</strong>, with a maximum single-path blast-radius score of <strong>{{ max_risk_score }}/100</strong>. Figures are model-based estimates for prioritisation, not audited losses.</p>
 
+{% if top_gaps %}
+<div class="pb"></div>
+<h2>Top 5 control gaps</h2>
+{% for gap in top_gaps %}
+<div class="gap-card">
+  <div class="t">{{ gap.gap }}</div>
+  <div class="gap-meta">Blast radius {{ gap.blast_radius }} · {{ gap.framework }} / {{ gap.owner }} · Est. exposure (modelled) ₹{{ gap.exposure_inr_display }}</div>
+  <div class="gap-kill">{{ gap.containment }}</div>
+</div>
+{% endfor %}
+{% endif %}
+
 <h2>Action sign-off</h2>
 <table class="grid">
 <thead><tr><th style="width:40%">Action</th><th style="width:20%">Owner</th><th style="width:14%">Due</th><th style="width:26%">Sign-off</th></tr></thead>
@@ -479,9 +509,11 @@ class AuthMapExecutiveReporter:
         return output_path
 
 
-async def generate_executive_brief(scan_id: str, orchestrator: Any = None) -> str:
+async def generate_executive_brief(
+    scan_id: str, orchestrator: Any = None, include_exec_brief: bool = False
+) -> str:
     bundle = await asyncio.to_thread(load_scan_bundle, scan_id, orchestrator)
-    data = build_executive_summary(bundle)
+    data = build_executive_summary(bundle, include_exec_brief=include_exec_brief)
     out = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
     out.close()
     return AuthMapExecutiveReporter().generate_pdf(data, out.name)
